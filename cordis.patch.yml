@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-novel-fish
+      name: 'dsh-novel-fish'
+      config: {}
