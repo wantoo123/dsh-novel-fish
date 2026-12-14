@@ -1,6 +1,6 @@
 import { parseEpub } from './epub.js'
 import { randomId } from './random-id.js'
-import { DEFAULT_SEGMENT_LENGTH, chaptersFromSegments, chapterForIndex, parseTextBook } from './segments.js'
+import { DEFAULT_SEGMENT_LENGTH, chaptersFromSegments, chapterForIndex, parseTextBook, parseTextBookProgressively } from './segments.js'
 import { decodeBookText } from './text-decoding.js'
 
 import { BACKUP_FORMAT, MAX_BACKUP_BYTES, validateBackup } from './backup.js'
@@ -8,9 +8,15 @@ import { READING_MODES, TARGET_TYPES, DEFAULT_SETTINGS, normalizeSettings } from
 export { READING_MODES, TARGET_TYPES, DEFAULT_SETTINGS } from './settings-data.js'
 
 const EMPTY_STATUS = Object.freeze({ kind: 'empty' })
-// 单个导入文件的上限。分块切章已把瞬时分段内存压到常数级，这里限制的是
-// IndexedDB 体积、64 MiB 备份上限以及一次性同步解析的耗时。
-const MAX_IMPORT_BYTES = 8 * 1024 * 1024
+// 单个导入文件的上限。分块切章把瞬时分段内存压到常数级，纯文本因此放宽到
+// 20 MiB（长篇连载常见的体积）；EPUB 是压缩容器，解压正文另有 128 MiB 上限，
+// 这里仍限制压缩包本身的体积与 IndexedDB 占用。
+const MAX_TEXT_BYTES = 20 * 1024 * 1024
+const MAX_EPUB_BYTES = 8 * 1024 * 1024
+/** 导入体积上限按格式区分：纯文本 20 MiB，EPUB 8 MiB。 */
+export function maxImportBytes(extension) {
+  return extension === 'epub' ? MAX_EPUB_BYTES : MAX_TEXT_BYTES
+}
 
 export function passageSnapshotKey(bookId, stepKey) {
   return `${bookId}\u0000${stepKey}`
@@ -119,14 +125,17 @@ export class NovelStore {
     await this.#ensureWritable()
     const extension = String(file.name).split('.').at(-1)?.toLowerCase()
     if (!['epub', 'txt', 'md'].includes(extension)) throw new Error('只支持 EPUB、TXT、MD 文件')
-    if (Number.isFinite(file.size) && file.size > MAX_IMPORT_BYTES) {
-      throw new Error(`文件不能超过 ${MAX_IMPORT_BYTES / 1024 / 1024} MiB`)
+    const limit = maxImportBytes(extension)
+    if (Number.isFinite(file.size) && file.size > limit) {
+      const label = extension === 'epub' ? 'EPUB' : 'TXT / MD'
+      throw new Error(`${label} 文件不能超过 ${limit / 1024 / 1024} MiB`)
     }
     // 先让“正在导入”的提示上屏，再做同步解析：大文件不会在无反馈的白屏里解析。
     await new Promise(resolve => setTimeout(resolve, 0))
     const parsed = extension === 'epub'
       ? await parseEpub(file, DEFAULT_SEGMENT_LENGTH)
-      : parseTextBook(decodeBookText(await file.arrayBuffer()), extension, DEFAULT_SEGMENT_LENGTH)
+      // 大文件按块让出事件循环：「正在导入」的提示在切段期间仍然可见、可重绘。
+      : await parseTextBookProgressively(decodeBookText(await file.arrayBuffer()), extension, DEFAULT_SEGMENT_LENGTH)
     const fallbackTitle = String(file.name).replace(/\.(epub|txt|md)$/iu, '')
     return this.#addBook({
       title: parsed.title?.trim() || fallbackTitle || '未命名书籍',

@@ -1,8 +1,46 @@
 import { TARGET_TYPES } from './store.js'
+import { chapterForIndex } from './segments.js'
 
 const TYPE_LABELS = { reasoning: 'typeReasoning', 'tool-call': 'typeToolCall', 'read-file': 'typeReadFile', command: 'typeCommand', 'file-search': 'typeFileSearch' }
 const MAIN_TITLES = ['', '思考', '分析', '检查', 'Thinking']
 const EXTRA_TITLES = ['', 'Checking project structure', 'Analyzing the request', 'Reviewing implementation', 'Verifying results']
+// 章节菜单一次渲染全部条目：短书用它按章名挑，长书（章表可能上万条）改用章序号输入。
+const CHAPTER_MENU_LIMIT = 300
+
+/** 章表存在时按章显示进度与章节选择；旧书没有章表时仍按段。 */
+function chaptersOf(book) {
+  if (!Array.isArray(book?.chapters)) return []
+  return book.chapters
+    .filter(chapter => Number.isSafeInteger(chapter?.start) && chapter.start >= 0)
+    .map(chapter => ({ ...chapter,
+      count: Number.isSafeInteger(chapter.count) && chapter.count > 0 ? chapter.count : 1 }))
+}
+
+/** 段号落在哪一章，以及按段计的百分比；已读完时停在最后一章。 */
+function chapterSummary(book, chapters) {
+  const total = chapters.length
+  const segmentCount = Number.isSafeInteger(book.segmentCount) ? book.segmentCount : 0
+  const progress = Math.min(Math.max(Number.isInteger(book.progress) ? book.progress : 0, 0), segmentCount)
+  const percent = segmentCount > 0 ? Math.round(progress / segmentCount * 100) : 0
+  if (progress >= segmentCount) return { index: total, total, percent }
+  const chapter = chapterForIndex(chapters, progress) ?? chapters[0]
+  return { index: chapters.indexOf(chapter) + 1, total, percent }
+}
+
+/** 下一次展开会读的那一章：它就是游标所在章节，读完时停在最后一章。 */
+function chapterAtProgress(book, chapters) {
+  const segmentCount = Number.isSafeInteger(book.segmentCount) ? book.segmentCount : 0
+  const progress = Math.min(Math.max(Number.isInteger(book.progress) ? book.progress : 0, 0), segmentCount)
+  if (progress >= segmentCount) return chapters.at(-1) ?? null
+  return chapterForIndex(chapters, progress) ?? chapters[0] ?? null
+}
+
+/** 菜单项：「第 N 章 · 章名」；没有章名的章只显示序号。 */
+function chapterLabel(chapter, index, t) {
+  const number = t('settings.chapterNumber', { index: index + 1 })
+  const title = typeof chapter?.title === 'string' ? chapter.title.trim() : ''
+  return title ? `${number} · ${title}` : number
+}
 
 // Only layout belongs to the plugin. Controls, menus, focus and dialogs belong to DSH.
 const STYLES = `
@@ -119,6 +157,7 @@ export function createSettingsRow(React, { Switch, Button, Input, Menu, Modal, I
     const [importedBook, setImportedBook] = React.useState(null)
     const [jumpBook, setJumpBook] = React.useState(null)
     const [nextPassage, setNextPassage] = React.useState('1')
+    const [nextChapter, setNextChapter] = React.useState('')
     const [pendingBackup, setPendingBackup] = React.useState(null)
     const [dialogError, setDialogError] = React.useState(null)
     const backupInput = React.useRef(null)
@@ -131,6 +170,13 @@ export function createSettingsRow(React, { Switch, Button, Input, Menu, Modal, I
     const removing = React.useRef(false)
     const fileInput = React.useRef(null)
     const selectedBook = state.books.find(book => book.id === state.settings.currentBookId)
+    const chapterMode = state.settings.readingMode === 'chapter'
+    const selectedChapters = chaptersOf(selectedBook)
+    // 按章阅读且这本书带章表时，进度对话框换成章节选择；旧书没有章表时仍按段。
+    const chapterPicker = chapterMode && selectedChapters.length > 0
+    // 对话框以打开时的书为准：期间切换当前书籍也不会把章节落到别的书上。
+    const jumpChapters = chaptersOf(jumpBook)
+    const jumpPicker = chapterMode && jumpChapters.length > 0
     const disabled = busy || !state.hydrated || Boolean(state.error)
     const perform = async action => {
       try { await action(); return true }
@@ -214,9 +260,43 @@ export function createSettingsRow(React, { Switch, Button, Input, Menu, Modal, I
     }
     const openJump = () => {
       setDialogError(null)
-      setNextPassage(String(Math.min(selectedBook.progress + 1, selectedBook.segmentCount + 1)))
+      if (chapterPicker) {
+        const chapter = chapterAtProgress(selectedBook, selectedChapters)
+        setNextChapter(String(selectedChapters.indexOf(chapter) + 1))
+      } else {
+        setNextPassage(String(Math.min(selectedBook.progress + 1, selectedBook.segmentCount + 1)))
+      }
       setJumpBook(selectedBook)
     }
+    // 章序号（1 起）是章节选择的唯一状态：短书用宿主的章节菜单，长书的章表可能上万个，
+    // 菜单会一次渲染全部条目，因此改回和「段号」一样的数字输入。
+    const selectedChapterIndex = () => {
+      const ordinal = Number(nextChapter)
+      return Number.isSafeInteger(ordinal) && ordinal >= 1 && ordinal <= jumpChapters.length ? ordinal - 1 : -1
+    }
+    const backOne = () => {
+      if (jumpPicker) {
+        const at = selectedChapterIndex()
+        setNextChapter(String(at <= 0 ? 1 : at))
+      } else setNextPassage(String(Math.max(1, jumpBook.progress)))
+    }
+    const restart = () => {
+      if (jumpPicker) setNextChapter('1')
+      else setNextPassage('1')
+    }
+    const confirmJump = async () => {
+      const chapter = jumpPicker ? jumpChapters[selectedChapterIndex()] : null
+      if (jumpPicker && !chapter) throw new Error(t('settings.invalidChapter'))
+      const next = chapter ? chapter.start : Number(nextPassage)
+      if (!jumpPicker && (!Number.isSafeInteger(next) || next < 1 || next > jumpBook.segmentCount + 1)) {
+        throw new Error(t('settings.invalidPosition'))
+      }
+      await onSetProgress(jumpBook.id, chapter ? next : next - 1)
+      setJumpBook(null)
+      onSetNotice(t('settings.progressUpdated'))
+    }
+
+    const jumpChapter = jumpChapters[selectedChapterIndex()] ?? null
 
     return h('section', { className: 'novel-fish-settings', 'data-novel-settings': true },
       h('style', null, STYLES),
@@ -243,7 +323,9 @@ export function createSettingsRow(React, { Switch, Button, Input, Menu, Modal, I
             max: selectedBook.segmentCount, 'aria-label': t('settings.readingProgress') }) : null,
         ),
         selectedBook ? h('div', { className: 'novel-fish-row' },
-          h('span', { className: 'novel-fish-hint', 'data-novel-progress': true }, t('settings.progressValue', { progress: selectedBook.progress, total: selectedBook.segmentCount, percent: Math.round(selectedBook.progress / selectedBook.segmentCount * 100) })),
+          h('span', { className: 'novel-fish-hint', 'data-novel-progress': true }, chapterPicker
+            ? t('settings.chapterProgressValue', chapterSummary(selectedBook, selectedChapters))
+            : t('settings.progressValue', { progress: selectedBook.progress, total: selectedBook.segmentCount, percent: Math.round(selectedBook.progress / selectedBook.segmentCount * 100) })),
           h(Button, { variant: 'outline', disabled, 'data-novel-jump': true, onClick: openJump }, t('settings.adjustProgress')),
           h(Button, { variant: 'ghost', disabled, 'data-novel-delete': true, onClick: () => { setRemoveError(null); setRemoveBook(selectedBook) } }, t('settings.deleteBook')),
         ) : h('p', { className: 'novel-fish-hint' }, t('settings.emptyLibrary')),
@@ -317,28 +399,34 @@ export function createSettingsRow(React, { Switch, Button, Input, Menu, Modal, I
       jumpBook ? h(Modal, {
         open: true, title: t('settings.adjustProgress'), closeLabel: t('settings.cancel'),
         onClose: () => { if (!busy) setJumpBook(null) },
-        description: t('settings.jumpDescription', { title: jumpBook.title, total: jumpBook.segmentCount, end: jumpBook.segmentCount + 1 }),
+        description: jumpPicker
+          ? t('settings.chapterJumpDescription', { title: jumpBook.title, total: jumpChapters.length, segments: jumpBook.segmentCount })
+          : t('settings.jumpDescription', { title: jumpBook.title, total: jumpBook.segmentCount, end: jumpBook.segmentCount + 1 }),
         footer: h(React.Fragment, null,
           h(Button, { variant: 'outline', disabled: busy, onClick: () => setJumpBook(null) }, t('settings.cancel')),
           h(Button, { variant: 'primary', disabled, 'data-novel-jump-confirm': true,
-            onClick: () => { void runLibraryAction(async () => {
-              const next = Number(nextPassage)
-              if (!Number.isSafeInteger(next) || next < 1 || next > jumpBook.segmentCount + 1) throw new Error(t('settings.invalidPosition'))
-              await onSetProgress(jumpBook.id, next - 1)
-              setJumpBook(null)
-              onSetNotice(t('settings.progressUpdated'))
-            }) },
+            onClick: () => { void runLibraryAction(confirmJump) },
           }, t('settings.confirmProgress')),
         ),
       },
-        h(Input, { type: 'number', min: 1, max: jumpBook.segmentCount + 1, step: 1, value: nextPassage,
+        jumpPicker && jumpChapters.length <= CHAPTER_MENU_LIMIT ? h(SelectMenu, {
+          label: t('settings.selectChapter'),
+          value: jumpChapter ? String(jumpChapters.indexOf(jumpChapter) + 1) : '',
+          disabled: busy,
+          marker: { 'data-novel-jump-chapter': true },
+          items: jumpChapters.map((chapter, index) => ({ id: String(index + 1), label: chapterLabel(chapter, index, t) })),
+          onChange: value => setNextChapter(value),
+        }) : jumpPicker ? h(Input, { type: 'number', min: 1, max: jumpChapters.length, step: 1, value: nextChapter,
+          disabled: busy, 'aria-label': t('settings.selectChapter'), 'data-novel-jump-chapter-input': true,
+          onChange: event => setNextChapter(event.currentTarget.value) }) : h(Input, { type: 'number', min: 1, max: jumpBook.segmentCount + 1, step: 1, value: nextPassage,
           disabled: busy, 'aria-label': t('settings.nextPassage'), 'data-novel-jump-input': true,
           onChange: event => setNextPassage(event.currentTarget.value) }),
+        jumpPicker && jumpChapter ? h('p', { className: 'novel-fish-hint', 'data-novel-jump-range': true },
+          t('settings.chapterRange', { start: jumpChapter.start + 1, end: jumpChapter.start + jumpChapter.count })) : null,
         h('div', { className: 'novel-fish-row' },
-          h(Button, { variant: 'ghost', disabled: busy, 'data-novel-back-one': true,
-            onClick: () => setNextPassage(String(Math.max(1, jumpBook.progress))) }, t('settings.backOne')),
-          h(Button, { variant: 'ghost', disabled: busy, 'data-novel-restart': true,
-            onClick: () => setNextPassage('1') }, t('settings.restart')),
+          h(Button, { variant: 'ghost', disabled: busy, 'data-novel-back-one': true, onClick: backOne },
+            t(jumpPicker ? 'settings.backChapter' : 'settings.backOne')),
+          h(Button, { variant: 'ghost', disabled: busy, 'data-novel-restart': true, onClick: restart }, t('settings.restart')),
         ),
         dialogError ? h('p', { role: 'alert' }, dialogError) : null,
       ) : null,

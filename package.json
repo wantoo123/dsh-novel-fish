@@ -1,6 +1,6 @@
 {
   "name": "dsh-novel-fish",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "keywords": [
     "dsh",
@@ -50,7 +50,7 @@
   },
   "engines": {
     "node": ">=22",
-    "dsh": ">=0.2.1-rc.2 <0.3.0-0"
+    "dsh": "^0.3.0-rc.1"
   },
   "license": "MIT",
   "dsh": {
@@ -59,8 +59,10 @@
     },
     "client": {
       "platform": "web",
+      "immediately": true,
       "inject": [
         "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-primitives",
         "@deepseek-ai/dsh-client-ui-plugin-manager",
         "@deepseek-ai/dsh-client-locale"
       ]

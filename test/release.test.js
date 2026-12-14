@@ -10,7 +10,12 @@ test('package identity matches the Host patch and browser module', async () => {
   const manifest = JSON.parse(await read('package.json'))
   assert.equal(manifest.name, 'dsh-novel-fish')
   assert.equal(manifest.private, true)
-  assert.equal(manifest.engines.dsh, '>=0.2.1-rc.2 <0.3.0-0')
+  assert.equal(manifest.engines.dsh, '^0.3.0-rc.1')
+  assert.equal(manifest.dsh.client.platform, 'web')
+  assert.equal(manifest.dsh.client.immediately, true)
+  assert.equal(manifest.exports['./client'], './lib/client.js')
+  assert.ok(manifest.files.includes('lib/client.js'))
+  assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-primitives'))
   assert.ok((await read('cordis.patch.yml')).includes(`name: '${manifest.name}'`))
   assert.ok((await read('src/client.js')).includes(`const MODULE_ID = '${manifest.name}'`))
   assert.ok((await read('lib/client.js')).includes(manifest.name))
@@ -19,24 +24,15 @@ test('package identity matches the Host patch and browser module', async () => {
   }
 })
 
-test('host compatibility covers the whole 0.2.x line but not earlier work or 0.3', async () => {
+test('host compatibility covers 0.3.0-rc.1 and later 0.3.x releases only', async () => {
   const { engines } = JSON.parse(await read('package.json'))
   // DSH preflight evaluates prereleases explicitly, unlike npm's default semver rules.
-  // A ceiling of the form `<=0.2.2-alpha.2` sorts below `0.2.2-rc.1`; `<0.3.0-0`
-  // keeps every 0.2.x prerelease admissible and still rejects 0.3.0's own prereleases.
-  for (const version of [
-    '0.2.1-rc.2',
-    '0.2.1-rc.3',
-    '0.2.1-rc.4',
-    '0.2.1-rc.5',
-    '0.2.2-alpha.2',
-    '0.2.2-alpha.3',
-    '0.2.2-rc.1',
-    '0.2.2',
-  ]) {
+  // The lower bound is exactly the release this build is verified against; 0.3.0's
+  // earlier prereleases sort below it and are refused, while 0.3.0 and later 0.3.x pass.
+  for (const version of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.9', '0.3.0', '0.3.1', '0.3.12']) {
     assert.equal(semver.satisfies(version, engines.dsh, { includePrerelease: true }), true, version)
   }
-  for (const version of ['0.2.0', '0.2.1-alpha.5', '0.2.1-rc.1', '0.3.0-rc.1', '0.3.0', '1.0.0']) {
+  for (const version of ['0.2.1-rc.2', '0.2.2', '0.2.3-alpha.4', '0.3.0-alpha.1', '0.3.0-rc.0', '0.4.0', '0.4.0-rc.1', '1.0.0']) {
     assert.equal(semver.satisfies(version, engines.dsh, { includePrerelease: true }), false, version)
   }
 })

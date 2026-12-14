@@ -88,14 +88,40 @@ function unwrapSoftBreaks(text) {
 export function segmentChapters(chapters, targetLength = DEFAULT_SEGMENT_LENGTH) {
   const target = positiveInteger(targetLength)
   const segments = []
-  chapters.forEach((chapter, chapterIndex) => {
-    for (const block of chapterBlocks(chapter.text)) {
-      for (const text of splitChapter(block, target)) {
-        segments.push({ text, chapterTitle: chapter.title, chapterIndex })
-      }
+  for (const { chapterIndex, chapter, block } of blocksOf(chapters)) {
+    for (const text of splitChapter(block, target)) {
+      segments.push({ text, chapterTitle: chapter.title, chapterIndex })
     }
-  })
+  }
   return segments
+}
+
+/**
+ * 与 segmentChapters 结果一致，但每切完一块就让出事件循环：20 MiB 纯文本
+ * 要切上万个段落，几秒的同步解析会把「正在读取」的提示冻在屏幕上。
+ */
+export async function segmentChaptersProgressively(chapters, targetLength = DEFAULT_SEGMENT_LENGTH, onProgress = null) {
+  const target = positiveInteger(targetLength)
+  const total = chapters.reduce((sum, chapter) => sum + String(chapter.text).length, 0) || 1
+  const segments = []
+  let processed = 0
+  for (const { chapterIndex, chapter, block } of blocksOf(chapters)) {
+    for (const text of splitChapter(block, target)) {
+      segments.push({ text, chapterTitle: chapter.title, chapterIndex })
+    }
+    processed += block.length
+    onProgress?.(Math.min(1, processed / total))
+    await new Promise(resolve => setTimeout(resolve, 0))
+  }
+  return segments
+}
+
+/** 按块遍历全部章节：块是切段的单位，也是渐进切段让出事件循环的位置。 */
+function * blocksOf(chapters) {
+  for (let chapterIndex = 0; chapterIndex < chapters.length; chapterIndex += 1) {
+    const chapter = chapters[chapterIndex]
+    for (const block of chapterBlocks(chapter.text)) yield { chapterIndex, chapter, block }
+  }
 }
 
 /**
@@ -128,6 +154,14 @@ function chapterBlocks(text) {
 export function parseTextBook(text, format = 'txt', targetLength = DEFAULT_SEGMENT_LENGTH) {
   const chapters = textToChapters(text, format)
   const segments = segmentChapters(chapters, targetLength)
+  if (!segments.length) throw new Error('文件里没有可阅读的正文文本')
+  return { chapters, segments }
+}
+
+/** Same result as parseTextBook, yielding between blocks so a large import keeps painting. */
+export async function parseTextBookProgressively(text, format = 'txt', targetLength = DEFAULT_SEGMENT_LENGTH, onProgress = null) {
+  const chapters = textToChapters(text, format)
+  const segments = await segmentChaptersProgressively(chapters, targetLength, onProgress)
   if (!segments.length) throw new Error('文件里没有可阅读的正文文本')
   return { chapters, segments }
 }

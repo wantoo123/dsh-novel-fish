@@ -1,6 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chaptersFromSegments, chapterForIndex, DEFAULT_SEGMENT_LENGTH, parseTextBook, segmentChapters } from '../src/segments.js'
+import { chaptersFromSegments, chapterForIndex, DEFAULT_SEGMENT_LENGTH, parseTextBook, parseTextBookProgressively, segmentChapters } from '../src/segments.js'
+
+test('progressive parsing yields the same chapters and passages as the sync parser', async () => {
+  const text = `第一章 初见\n\n${'甲'.repeat(1200)}\n\n第二章 重逢\n\n${'乙'.repeat(2000)}`
+  const sync = parseTextBook(text, 'txt', 500)
+  const progress = []
+  const progressive = await parseTextBookProgressively(text, 'txt', 500, value => progress.push(value))
+  assert.deepEqual(progressive, sync)
+  assert.ok(progress.length > 0, 'progress is reported while parsing')
+  assert.ok(progress.every(value => value > 0 && value <= 1))
+  assert.equal(progress.at(-1), 1)
+})
 
 test('Markdown headings become chapter labels and paragraph breaks survive import', () => {
   const result = parseTextBook('# 序章\n\n第一段。\n\n第二段。\n\n## 章节二\n\n正文。', 'md', 600)

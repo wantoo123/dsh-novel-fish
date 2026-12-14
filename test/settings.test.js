@@ -351,6 +351,77 @@ test('进度调整打开/取消不写，校验整数、回退和从头开始后�
   } finally { await act(async () => view.unmount()) }
 })
 
+test('按章阅读的进度对话框用宿主 Menu 选章，确认后写入章首段号', async () => {
+  const model = setup({ readingMode: 'chapter' }), changes = []
+  const book = model.state.books[0]
+  book.segmentCount = 6
+  book.progress = 2
+  book.chapters = [
+    { index: 0, title: '第一章 初见', start: 0, count: 2 },
+    { index: 1, title: '第二章 重逢', start: 2, count: 3 },
+    { index: 2, title: '', start: 5, count: 1 },
+  ]
+  model.props.onSetProgress = async (...args) => changes.push(args)
+  const view = await mount(model)
+  try {
+    assert.equal(control(view, 'data-novel-progress').children.join(''),
+      t('settings.chapterProgressValue', { index: 2, total: 3, percent: 33 }))
+    await act(async () => control(view, 'data-novel-jump').props.onClick())
+    const picker = () => menu(view, 'data-novel-jump-chapter')
+    assert.deepEqual(picker().props.items.map(item => item.id), ['1', '2', '3'])
+    assert.deepEqual(picker().props.items.map(item => item.label), ['第 1 章 · 第一章 初见', '第 2 章 · 第二章 重逢', '第 3 章'])
+    assert.equal(picker().props.selectedId, '2', '默认选中进度所在章的章首')
+    assert.equal(control(view, 'data-novel-jump-range').children.join(''), t('settings.chapterRange', { start: 3, end: 5 }))
+    assert.equal(view.root.findAllByProps({ 'data-novel-jump-input': true }).length, 0, '按章时不显示段号输入框')
+    await act(async () => control(view, 'data-novel-back-one').props.onClick())
+    assert.equal(picker().props.selectedId, '1')
+    await act(async () => picker().props.onSelect('3'))
+    assert.equal(control(view, 'data-novel-jump-range').children.join(''), t('settings.chapterRange', { start: 6, end: 6 }))
+    await act(async () => control(view, 'data-novel-jump-confirm').props.onClick())
+    assert.deepEqual(changes, [['book-a', 5]])
+    assert.equal(view.root.findAllByProps({ 'data-novel-jump-confirm': true }).length, 0)
+  } finally { await act(async () => view.unmount()) }
+})
+
+test('章表超过菜单上限时改用章序号输入，仍写入章首段号', async () => {
+  const model = setup({ readingMode: 'chapter' }), changes = []
+  const book = model.state.books[0]
+  book.chapters = Array.from({ length: 301 }, (_, index) => ({ index, title: `第${index + 1}章 标题`, start: index, count: 1 }))
+  book.segmentCount = 301
+  book.progress = 0
+  model.props.onSetProgress = async (...args) => changes.push(args)
+  const view = await mount(model)
+  try {
+    await act(async () => control(view, 'data-novel-jump').props.onClick())
+    assert.equal(menu(view, 'data-novel-jump-chapter'), undefined, '长书不渲染上万个菜单项')
+    const input = () => control(view, 'data-novel-jump-chapter-input')
+    assert.equal(input().props.value, '1')
+    await act(async () => input().props.onChange({ currentTarget: { value: '301' } }))
+    await act(async () => control(view, 'data-novel-jump-confirm').props.onClick())
+    assert.deepEqual(changes, [['book-a', 300]])
+    await act(async () => control(view, 'data-novel-jump').props.onClick())
+    await act(async () => control(view, 'data-novel-jump-chapter-input').props.onChange({ currentTarget: { value: '0' } }))
+    await act(async () => control(view, 'data-novel-jump-confirm').props.onClick())
+    assert.equal(changes.length, 1, '越界章序号不写入')
+    assert.match(JSON.stringify(view.toJSON()), /有效范围/u)
+  } finally { await act(async () => view.unmount()) }
+})
+
+test('按章阅读但旧书没有章表时，进度对话框仍按段调整', async () => {
+  const model = setup({ readingMode: 'chapter' }), changes = []
+  model.props.onSetProgress = async (...args) => changes.push(args)
+  const view = await mount(model)
+  try {
+    assert.equal(control(view, 'data-novel-progress').children.join(''),
+      t('settings.progressValue', { progress: 1, total: 3, percent: 33 }))
+    await act(async () => control(view, 'data-novel-jump').props.onClick())
+    assert.equal(menu(view, 'data-novel-jump-chapter'), undefined)
+    assert.equal(control(view, 'data-novel-jump-input').props.value, '2')
+    await act(async () => control(view, 'data-novel-jump-confirm').props.onClick())
+    assert.deepEqual(changes, [['book-a', 1]])
+  } finally { await act(async () => view.unmount()) }
+})
+
 test('备份恢复先校验与确认，取消不写；失败保留弹窗可重试', async () => {
   const model = setup(), restored = [], backup = { books: [{ book: { title: 'Backup' } }] }
   model.props.onReadBackup = async () => backup

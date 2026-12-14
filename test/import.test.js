@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { NovelStore } from '../src/store.js'
+import { NovelStore, maxImportBytes } from '../src/store.js'
 import { MemoryStorage } from './helpers/memory-storage.js'
 
 function bytesFile(name, bytes) {
@@ -105,9 +105,36 @@ test('an oversized text file is rejected before its bytes are read', async () =>
   const store = new NovelStore(storage)
   await store.ready
   let reads = 0
-  const huge = { name: 'huge.txt', size: 8 * 1024 * 1024 + 1, arrayBuffer: async () => { reads += 1; return new ArrayBuffer(0) } }
-  await assert.rejects(store.importFile(huge), /不能超过 8 MiB/u)
+  const huge = { name: 'huge.txt', size: maxImportBytes('txt') + 1, arrayBuffer: async () => { reads += 1; return new ArrayBuffer(0) } }
+  await assert.rejects(store.importFile(huge), /TXT \/ MD 文件不能超过 20 MiB/u)
   assert.equal(reads, 0, 'must reject on the reported size, not after buffering the file')
   assert.equal(storage.books.size, 0)
+  store.dispose()
+})
+
+test('text imports up to 20 MiB and EPUB up to 8 MiB pass the size gate', async () => {
+  assert.equal(maxImportBytes('txt'), 20 * 1024 * 1024)
+  assert.equal(maxImportBytes('md'), 20 * 1024 * 1024)
+  assert.equal(maxImportBytes('epub'), 8 * 1024 * 1024)
+  const store = new NovelStore(new MemoryStorage())
+  await store.ready
+  const limits = { 'limit.txt': 20, 'limit.epub': 8 }
+  for (const [name, mib] of Object.entries(limits)) {
+    let reads = 0
+    // 恰好等于上限的文件必须进入读取；空正文随后按正常解析错误失败，而不是体积错误。
+    const file = { name, size: mib * 1024 * 1024, arrayBuffer: async () => { reads += 1; return new ArrayBuffer(0) } }
+    await assert.rejects(store.importFile(file), error => !/不能超过/u.test(error.message))
+    assert.equal(reads, 1, `${name} must be read when it is not over the limit`)
+  }
+  store.dispose()
+})
+
+test('an oversized EPUB is rejected with its own limit', async () => {
+  const store = new NovelStore(new MemoryStorage())
+  await store.ready
+  let reads = 0
+  const huge = { name: 'huge.epub', size: maxImportBytes('epub') + 1, arrayBuffer: async () => { reads += 1; return new ArrayBuffer(0) } }
+  await assert.rejects(store.importFile(huge), /EPUB 文件不能超过 8 MiB/u)
+  assert.equal(reads, 0)
   store.dispose()
 })

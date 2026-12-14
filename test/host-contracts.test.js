@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url'
 
 const script = fileURLToPath(new URL('../scripts/check-host-contracts.mjs', import.meta.url))
 const run = args => spawnSync(process.execPath, [script, ...args], {
-  encoding: 'utf8', timeout: 30000, env: { ...process.env, HOST_ROOT: '' },
+  // A real installation executes the shell bundle and four Client packages in JSDOM.
+  encoding: 'utf8', timeout: 180000, env: { ...process.env, HOST_ROOT: '' },
 })
 
 test('host-contract probe rejects relative installation paths with a JSON failure', () => {

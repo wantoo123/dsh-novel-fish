@@ -77,7 +77,10 @@ export function registerChatAdapter(ctx, store, React, locale) {
         }
         const desired = new Map()
         // 原生基础层和 shimmer 高亮层保持同一文字，不改变其样式、SVG或身份。
+        // 折叠时行内容为「标题 + 分隔线 + 摘要」，从摘要的分隔线认出行内容；
+        // 展开后 DSH 会收起摘要，此时行内只剩标题，取最后一个有文字的层。
         const content = [...header.children].find(child => child.querySelector('[data-shimmer-decoration]'))
+          ?? [...header.children].reverse().find(child => (child.textContent ?? '').trim() !== '')
         const layers = [content?.firstElementChild, content?.querySelector('[inert]')?.firstElementChild?.firstElementChild]
         for (const layer of layers) {
           const title = layer?.firstElementChild
