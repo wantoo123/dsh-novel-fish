@@ -52,6 +52,14 @@ pnpm run verify  # build + test
 
 宿主契约检查（`scripts/check-host-contracts.mjs`）针对 DSH 0.3.0 的客户端包：它在 JSDOM 里执行安装目录的 Web 外壳静态模块表和 `ui-react` / `ui-slots` / `ui-primitives` / `ui-chat` 四个真实客户端包，渲染真实 `ReasoningRow`，验证槽位注册、标题改写（折叠与展开两种状态）、不可信事件不推进进度，以及禁用后还原原生标题。
 
+安装目录被打包成 `app.asar` 时，普通 `node` 读不到其中的文件；用安装目录里的 Electron 可执行文件以 Node 模式运行测试：
+
+```powershell
+$env:ELECTRON_RUN_AS_NODE = '1'
+$env:HOST_ROOT = '<安装目录>\resources\app.asar\dsh\node_modules\@deepseek-ai\dsh'
+& '<安装目录>\DeepSeek Harness.exe' --test test/*.test.js
+```
+
 ## 目录
 
 - `src/segments.js`：切章、切段、章表
